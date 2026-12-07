@@ -1,0 +1,71 @@
+# Правила стратегії. Будь-яку зміну тут робимо лише через правило 72 годин.
+timezone: Europe/Warsaw
+quote: USDC
+
+# Цільові частки криптовартості і коридори для ребалансу (рахуються від ядра)
+targets: {BTC: 0.55, ETH: 0.20, SOL: 0.15, BNB: 0.10}
+bands:
+  BTC: [0.45, 0.65]
+  ETH: [0.13, 0.27]
+  SOL: [0.08, 0.22]
+  BNB: [0.05, 0.15]
+
+crypto_budget: 3740      # 85% у крипту
+reserve_budget: 660      # 15% постійний резерв у USDC
+
+# Транші: тригер — ціна BTC. null = купити одразу.
+tranches:
+  - {name: "Транш 1", btc_at_or_below: null,  amount: 935}
+  - {name: "Транш 2", btc_at_or_below: 42000, amount: 935}
+  - {name: "Транш 3", btc_at_or_below: 38000, amount: 935}
+  - {name: "Транш 4", btc_at_or_below: 33000, amount: 935}
+reserve_tranches:
+  - {name: "Резерв, половина 1", btc_at_or_below: 30000, amount: 330}
+  - {name: "Резерв, половина 2", btc_at_or_below: 25000, amount: 330}
+
+# Запасний графік: якщо дна не буде, щотижня докуповуємо залишок траншів
+fallback_dca: {start: "2027-01-15", weeks: 12}
+# Прискорювач: BTC закривається вище рівня N днів поспіль -> залишок за 6 тижнів
+accelerator: {btc_close_above: 55000, days: 3, weeks: 6}
+
+max_buy_per_day: 935
+core_share: 0.70         # ядро ребалансується, супутник (30%) ніколи не чіпаємо
+rebalance: {day_of_month: 1, min_trade_usd: 10}
+topup_min_usd: 20        # нові поповнення USDC -> у монету, якої найменше відносно цілі
+
+pump_alert: {coins: [BTC, ETH, SOL, BNB], flat_days: 30, flat_range: 0.15, pump_days: 7, pump_rise: 0.30}
+drawdown_alert: 0.50     # лише нагадування, без продажу
+
+order: {slippage: 0.003} # лімітний ордер не далі ніж 0,3% від ціни
+
+earn:
+  enabled: false         # увімкнемо, коли перевіримо Simple Earn в OKX для ЄЕЗ
+  coins: [USDC, BTC, ETH, SOL, BNB]
+  min_rate: 0.01
+
+news:
+  enabled: true
+  digest_hour: 9         # щоденний короткий дайджест о 9:00
+  max_items: 6
+  feeds:
+    - https://www.coindesk.com/arc/outboundfeeds/rss/
+    - https://cointelegraph.com/rss
+    - https://decrypt.co/feed
+  keywords: [bitcoin, btc, ethereum, ether, solana, bnb, binance, okx, mica, etf, sec, regulation, stablecoin, usdc, tax, crash, hack]
+  # Термінові новини (одразу, а не в дайджесті)
+  urgent:
+    - "okx.*(hack|exploit|suspend|halt|insolven|outage|withdrawals?)"
+    - "(hack|exploit|suspend|halt|insolven).*okx"
+    - "circle.*(depeg|insolven)|usdc.*depeg"
+    - "binance.*(hack|insolven)"
+
+# Нагадування. date = один раз, every_year = щороку (MM-DD)
+reminders:
+  - {date: "2027-01-14", text: "Завтра (15.01) стартує запасний графік: бот щотижня докуповуватиме залишок траншів 12 тижнів."}
+  - {date: "2027-06-01", text: "1 липня 2027 мають набрати чинності податкові норми закону 10225-д. Перевірте, чи закон підписано. Покупки і обмін крипта-на-крипту податком не обкладаються."}
+  - {date: "2027-07-01", text: "Сьогодні набирають чинності податкові норми закону 10225-д (якщо підписаний). Для продажу за фіат: 23% з річного прибутку або перехідні 10% з виручки до 31.12.2028."}
+  - {every_year: "03-31", text: "Через 30 днів (30.04) — дедлайн PIT-38 у Польщі. Актуально, лише якщо вас визнано податковою резиденткою Польщі і були продажі за фіат."}
+  - {date: "2028-04-01", text: "Через 30 днів (01.05.2028, дата-припущення) — перша декларація в Україні, якщо у 2027 були продажі за фіат. Бот надішле CSV з усіма покупками."}
+  - {date: "2028-04-24", text: "Через 7 днів (01.05.2028, дата-припущення) — декларація в Україні, якщо були продажі за фіат."}
+  - {date: "2028-10-01", text: "31.12.2028 закінчується перехідний режим (10% від виручки для активів, куплених до набрання законом чинності). Варто порахувати з консультантом, що вигідніше."}
+  - {every_year: "01-02", text: "Новий рік — бот надсилає CSV з усіма операціями за минулий рік для податкового обліку.", export_csv: true}

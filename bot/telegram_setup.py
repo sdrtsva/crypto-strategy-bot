@@ -10,21 +10,30 @@ import time
 
 import requests
 
-from .config import ROOT, load_dotenv
+from .config import ROOT
+
+
+def read_token() -> str:
+    m = re.search(r"(?m)^TELEGRAM_TOKEN=(.*)$", (ROOT / ".env").read_text(encoding="utf-8"))
+    return m.group(1).strip().strip('"').strip("'") if m else ""
 
 
 def main() -> None:
-    import os
-    load_dotenv()
-    token = os.environ.get("TELEGRAM_TOKEN", "")
+    token = read_token()
+    if not token:
+        print("Чекаю, поки ви впишете TELEGRAM_TOKEN у .env і збережете файл (до 15 хвилин)...")
+        until = time.time() + 900
+        while not token and time.time() < until:
+            time.sleep(5)
+            token = read_token()
     if not token:
         sys.exit("У файлі .env немає TELEGRAM_TOKEN")
     base = f"https://api.telegram.org/bot{token}"
     me = requests.get(f"{base}/getMe", timeout=20).json()
     if not me.get("ok"):
         sys.exit("Telegram не прийняв токен. Перевірте TELEGRAM_TOKEN у .env")
-    print(f"Напишіть боту @{me['result']['username']} команду /start (чекаю 5 хвилин)...")
-    deadline = time.time() + 300
+    print(f"Напишіть боту @{me['result']['username']} команду /start (чекаю 15 хвилин)...")
+    deadline = time.time() + 900
     offset = 0
     while time.time() < deadline:
         upd = requests.get(f"{base}/getUpdates", params={"timeout": 25, "offset": offset}, timeout=40).json()

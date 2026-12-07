@@ -26,9 +26,10 @@ class FakeClient:
 PRICES = {"BTC": 48000.0, "ETH": 1500.0, "SOL": 90.0, "BNB": 500.0}
 
 
-def make(tmp_path, usdc=4400.0, prices=PRICES):
+def make(tmp_path, usdc=4400.0, prices=PRICES, resting=True):
     cfg = load_config()
     cfg["news"]["enabled"] = False
+    cfg["resting_orders"] = resting
     client = FakeClient(prices)
     ex = PaperExchange(client, usdc)
     st = State(tmp_path)

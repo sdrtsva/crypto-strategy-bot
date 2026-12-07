@@ -29,6 +29,8 @@ DEFAULT_STATE = {
     "requests": [],               # запити за правилом 72 годин
     "next_request_id": 1,
     "paused": False,
+    "resting": {},                # ордери, що чекають на біржі
+    "resting_checked": None,
 }
 
 

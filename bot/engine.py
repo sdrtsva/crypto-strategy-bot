@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 
 from . import strategy as S
 from .exchange import Fill
+from .resting import Resting
 
 log = logging.getLogger("engine")
 
@@ -35,6 +36,7 @@ class Engine:
         self.coins = list(cfg["targets"])
         self.quote = cfg["quote"]
         self.prices: dict[str, float] = {}
+        self.resting = Resting(self) if cfg.get("resting_orders") else None
 
     # ---------------- допоміжне ----------------
     def _reset_day(self, today: date):
@@ -95,10 +97,16 @@ class Engine:
         today = now.date()
         self._reset_day(today)
         self.prices = self.ex.prices(self.coins)
-        if not self.st["paused"]:
+        if self.st["paused"]:
+            if self.resting and self.st["resting"]:
+                self.resting.cancel_all(now)
+        else:
             self.step_tranches(now)
+            if self.resting:
+                self.resting.step(now)
             self.step_dca(now)
-            self.step_reserve(now)
+            if not self.resting:
+                self.step_reserve(now)
             self.step_topup(now)
         if self.st["last_daily"] != today.isoformat():
             self.step_daily(now)
@@ -130,6 +138,8 @@ class Engine:
             return
         btc = self.prices["BTC"]
         for t in S.due_tranches(self.cfg["tranches"], self.st["tranches_done"], btc):
+            if self.resting and t.get("btc_at_or_below") is not None:
+                continue  # рівні обслуговують ордери на біржі
             amount = min(t["amount"], self.crypto_left())
             if amount < 1:
                 self.st["tranches_done"][t["name"]] = now.date().isoformat()
@@ -161,6 +171,8 @@ class Engine:
     def _check_complete(self, now):
         if self.accumulation_complete() and self.st["dca"]["mode"] != "done":
             self.st["dca"]["mode"] = "done"
+            if self.resting:
+                self.resting.cancel_all(now, "t")
             self.st["last_rebalance"] = now.strftime("%Y-%m")  # перший ребаланс — з наступного місяця
             for t in self.cfg["tranches"]:
                 self.st["tranches_done"].setdefault(t["name"], now.date().isoformat())
@@ -190,6 +202,8 @@ class Engine:
                         f"залишок {usd(self.crypto_left())}.")
         if dca["mode"] in ("fallback", "accelerated") and dca["next_date"] and \
                 today >= date.fromisoformat(dca["next_date"]) and dca["weeks_left"] > 0:
+            if self.resting:
+                self.resting.cancel_all(now, "t")  # звільнити USDC; ордери перевиставляться
             amount = S.dca_amount(self.crypto_left(), dca["weeks_left"])
             bal = self.ex.balances()
             amount = min(amount, self.spendable_usdc(bal), self.cap_left())

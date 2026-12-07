@@ -13,8 +13,12 @@ def coins_value(ex, client):
     return sum(q * client.p[c] for c, q in ex.wallet.items() if c != "USDC")
 
 
+def usdc(ex):
+    return ex.balances()["USDC"]
+
+
 def test_tranches_by_levels_one_per_day(tmp_path):
-    cfg, client, ex, st, n, e = make(tmp_path)
+    cfg, client, ex, st, n, e = make(tmp_path, resting=False)
     e.tick(D0)
     assert "Транш 1" in st["tranches_done"]
     assert st["crypto_spent"] == pytest.approx(935, abs=1)
@@ -41,7 +45,8 @@ def test_reserve_not_used_for_tranches(tmp_path):
     e.tick(D0)
     # 1000 - 660 резерву = 340 < 935 -> чекаємо поповнення
     assert "Транш 1" not in st["tranches_done"]
-    assert ex.wallet["USDC"] == 1000
+    assert usdc(ex) == pytest.approx(1000)
+    assert not any(c in ex.wallet and ex.wallet[c] > 0 for c in ("BTC", "ETH"))
     assert any("Чекаю на поповнення" in m for m in n.sent)
 
 
@@ -53,7 +58,8 @@ def test_fallback_dca(tmp_path):
         e.tick(day + timedelta(days=7 * w))
     assert st["dca"]["mode"] == "done"
     assert st["crypto_spent"] == pytest.approx(3740, abs=3)
-    assert ex.wallet["USDC"] == pytest.approx(660, abs=3)
+    assert usdc(ex) == pytest.approx(660, abs=3)
+    assert not any(k.startswith("t:") for k in st["resting"])   # ордери траншів прибрано
 
 
 def test_accelerator(tmp_path):
@@ -158,3 +164,51 @@ def test_status_and_plan(tmp_path):
     e.handle_command("/status", D0)
     e.handle_command("/plan", D0)
     assert "Усього" in n.sent[-2] and "Транш 2" in n.sent[-1]
+
+
+def test_resting_orders_fill_while_laptop_sleeps(tmp_path):
+    cfg, client, ex, st, n, e = make(tmp_path)
+    e.tick(D0)
+    # після траншу 1 на біржі стоять ордери на 3 рівні + 2 резервні
+    assert len([k for k in st["resting"] if k.startswith("t:")]) == 3
+    assert len([k for k in st["resting"] if k.startswith("r:")]) == 2
+    assert ex.wallet["USDC"] < 5                  # усе розставлено в ордери
+    # ноутбук спить: BTC торкнувся 41 000 і повернувся до 46 000
+    client.p["BTC"] = 41000
+    ex.prices(["BTC"])                            # біржа виконала BTC-ордер сама
+    client.p["BTC"] = 46000
+    e.tick(D0 + timedelta(hours=8))               # ноутбук прокинувся
+    assert "Транш 2" in st["tranches_done"]
+    assert "Транш 3" not in st["tranches_done"]
+    assert st["crypto_spent"] == pytest.approx(935 * 2, abs=3)
+    assert any("Транш 2 куплено" in m for m in n.sent)
+
+
+def test_resting_crash_buys_all_levels(tmp_path):
+    cfg, client, ex, st, n, e = make(tmp_path)
+    e.tick(D0)
+    client.p.update(BTC=24000, ETH=700, SOL=40, BNB=250)
+    e.tick(D0 + timedelta(minutes=5))
+    assert len(st["tranches_done"]) == 4 and len(st["reserve_done"]) == 2
+    assert usdc(ex) < 5
+    assert st["dca"]["mode"] == "done"
+
+
+def test_alt_orders_reprice_hourly(tmp_path):
+    cfg, client, ex, st, n, e = make(tmp_path)
+    e.tick(D0)
+    old = st["resting"]["t:Транш 2"]["legs"]["ETH"]["price"]
+    client.p["ETH"] = 1800                        # ETH виріс без BTC
+    e.tick(D0 + timedelta(minutes=5))
+    assert st["resting"]["t:Транш 2"]["legs"]["ETH"]["price"] == old
+    e.tick(D0 + timedelta(hours=1, minutes=5))
+    assert st["resting"]["t:Транш 2"]["legs"]["ETH"]["price"] > old
+
+
+def test_pause_cancels_resting(tmp_path):
+    cfg, client, ex, st, n, e = make(tmp_path)
+    e.tick(D0)
+    st["paused"] = True
+    e.tick(D0 + timedelta(minutes=5))
+    assert not st["resting"]
+    assert usdc(ex) == pytest.approx(4400 - 935, abs=2)

@@ -59,16 +59,58 @@ class Exchange:
     def prepare(self, asset: str, amount: float) -> None: ...
     def park_idle(self, earn_cfg: dict, keep: dict[str, float] | None = None) -> None: ...
 
+    # Ордери, що чекають на біржі (спрацюють, навіть коли ноутбук спить)
+    def place_limit_buy(self, coin: str, usd: float, price: float) -> str | None: ...
+    def order_fill(self, coin: str, order_id: str) -> tuple[str, Fill | None]: ...
+    def cancel(self, coin: str, order_id: str) -> None: ...
+
 
 class PaperExchange(Exchange):
     FEE = 0.001
 
-    def __init__(self, client, start_usdc: float, quote="USDC", slippage=0.003, wallet=None):
+    def __init__(self, client, start_usdc: float, quote="USDC", slippage=0.003, wallet=None, orders=None):
         super().__init__(client, quote, slippage)
         self.wallet = wallet if wallet is not None else {quote: start_usdc}
+        self.orders = orders if orders is not None else {}
+
+    def prices(self, coins):
+        p = super().prices(coins)
+        for oid, o in self.orders.items():   # імітуємо виконання лімітних ордерів
+            if o["status"] == "open" and o["coin"] in p and p[o["coin"]] <= o["price"]:
+                o["status"] = "closed"
+                self.wallet[o["coin"]] = self.wallet.get(o["coin"], 0.0) + o["qty"] * (1 - self.FEE)
+        return p
+
+    def locked(self) -> float:
+        return sum(o["usd"] for o in self.orders.values() if o["status"] == "open")
 
     def balances(self):
-        return {k: v for k, v in self.wallet.items() if v > 1e-12}
+        b = {k: v for k, v in self.wallet.items() if v > 1e-12}
+        b[self.quote] = b.get(self.quote, 0.0) + self.locked()
+        return b
+
+    def place_limit_buy(self, coin, usd, price):
+        if usd > self.wallet.get(self.quote, 0.0) + 1e-9 or usd < 1:
+            return None
+        self.wallet[self.quote] -= usd
+        oid = f"p{len(self.orders) + 1}"
+        self.orders[oid] = {"coin": coin, "qty": usd / price, "price": price, "usd": usd, "status": "open"}
+        return oid
+
+    def order_fill(self, coin, order_id):
+        o = self.orders.get(order_id)
+        if not o:
+            return "canceled", None
+        if o["status"] == "closed":
+            fee = o["qty"] * self.FEE
+            return "closed", Fill("buy", coin, o["qty"] - fee, o["price"], o["usd"], fee, coin)
+        return o["status"], None
+
+    def cancel(self, coin, order_id):
+        o = self.orders.get(order_id)
+        if o and o["status"] == "open":
+            o["status"] = "canceled"
+            self.wallet[self.quote] = self.wallet.get(self.quote, 0.0) + o["usd"]
 
     def buy(self, coin, usd):
         usd = min(usd, self.wallet.get(self.quote, 0.0))
@@ -162,12 +204,16 @@ class OkxExchange(Exchange):
             log.info("[readonly] %s %s %.8f @ %.4f", side, sym, amount, limit_price)
             return Fill(side, coin, amount, limit_price, amount * limit_price, 0.0, "")
         o = self.c.create_order(sym, "limit", side, amount, limit_price, {"timeInForce": "IOC"})
-        o = self.c.fetch_order(o["id"], sym)
+        f = self._parse_fill(self.c.fetch_order(o["id"], sym), side, coin)
+        if not f:
+            log.warning("ордер %s %s не виконався", side, sym)
+        return f
+
+    def _parse_fill(self, o, side, coin) -> Fill | None:
         filled = float(o.get("filled") or 0)
         if filled <= 0:
-            log.warning("ордер %s %s не виконався", side, sym)
             return None
-        cost = float(o.get("cost") or filled * float(o.get("average") or limit_price))
+        cost = float(o.get("cost") or filled * float(o.get("average") or o.get("price") or 0))
         fee = o.get("fee") or {}
         fee_amt = abs(float(fee.get("cost") or 0))
         fee_ccy = fee.get("currency") or ""
@@ -177,6 +223,28 @@ class OkxExchange(Exchange):
             return Fill("buy", coin, net, avg, cost, fee_amt, fee_ccy)
         usd = cost - (fee_amt if fee_ccy == self.quote else 0)
         return Fill("sell", coin, filled, avg, usd, fee_amt, fee_ccy)
+
+    def place_limit_buy(self, coin, usd, price):
+        sym = self.sym(coin)
+        price = float(self.c.price_to_precision(sym, price))
+        amount = float(self.c.amount_to_precision(sym, usd / price))
+        if self.readonly:
+            log.info("[readonly] would place limit buy %s %.8f @ %.4f", sym, amount, price)
+            return None
+        self.prepare(self.quote, usd)
+        o = self.c.create_order(sym, "limit", "buy", amount, price)
+        return str(o["id"])
+
+    def order_fill(self, coin, order_id):
+        """Стан ордера: open / closed / canceled і (часткове) виконання."""
+        o = self.c.fetch_order(order_id, self.sym(coin))
+        return o.get("status") or "open", self._parse_fill(o, "buy", coin)
+
+    def cancel(self, coin, order_id):
+        try:
+            self.c.cancel_order(order_id, self.sym(coin))
+        except Exception as e:  # уже виконаний або скасований
+            log.info("cancel %s: %s", order_id, e)
 
     def buy(self, coin, usd):
         t = self.c.fetch_ticker(self.sym(coin))

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
+from logging.handlers import RotatingFileHandler
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -26,8 +28,9 @@ def build():
     slip = cfg["order"]["slippage"]
     if sec.mode == "paper":
         ex = PaperExchange(make_ccxt(), sec.paper_start_usdc, cfg["quote"], slip,
-                           wallet=state.d.setdefault("paper_wallet", None))
-        state["paper_wallet"] = ex.wallet  # віртуальний гаманець зберігається разом зі станом
+                           wallet=state.d.get("paper_wallet"), orders=state.d.get("paper_orders"))
+        # віртуальний гаманець і ордери зберігаються разом зі станом
+        state["paper_wallet"], state["paper_orders"] = ex.wallet, ex.orders
     else:
         if not sec.okx_key:
             raise SystemExit("Немає OKX_API_KEY у .env")
@@ -38,7 +41,12 @@ def build():
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    handlers = [logging.StreamHandler()]
+    if os.environ.get("BOT_LOG_FILE"):
+        handlers = [RotatingFileHandler(os.environ["BOT_LOG_FILE"], maxBytes=5_000_000, backupCount=3,
+                                        encoding="utf-8")]
+    logging.basicConfig(level=logging.INFO, handlers=handlers,
+                        format="%(asctime)s %(name)s %(levelname)s %(message)s")
     cfg, sec, state, engine = build()
     tz = ZoneInfo(cfg["timezone"])
     now = datetime.now(tz)

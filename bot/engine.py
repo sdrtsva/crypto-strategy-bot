@@ -323,6 +323,9 @@ class Engine:
                 mm, dd = map(int, str(r["every_year"]).split("-"))
                 d = date(today.year, mm, dd)
                 key = f"{today.year}-{r['every_year']}"
+            if r.get("only_if") == "fallback_pending" and \
+                    (self.accumulation_complete() or self.st["dca"]["mode"] != "none"):
+                continue
             if d <= today <= d + timedelta(days=7) and key not in self.st["reminders_sent"]:
                 self.st["reminders_sent"].append(key)
                 self.n.send("🔔 " + r["text"])

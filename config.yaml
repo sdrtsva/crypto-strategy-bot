@@ -48,6 +48,7 @@ earn:
 
 news:
   enabled: true
+  language: uk           # заголовки перекладаються українською (uk) або лишаються як є (en)
   digest_hour: 9         # щоденний короткий дайджест о 9:00
   max_items: 6
   feeds:

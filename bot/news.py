@@ -23,6 +23,21 @@ def fetch_items(feeds: list[str]) -> list[dict]:
     return items
 
 
+def translate_uk(text: str) -> str:
+    """Переклад заголовка українською (безкоштовний сервіс Google Translate). Якщо не вдалося — оригінал."""
+    import requests
+    if not text:
+        return text
+    try:
+        r = requests.get("https://translate.googleapis.com/translate_a/single", timeout=15, params={
+            "client": "gtx", "sl": "auto", "tl": "uk", "dt": "t", "q": text})
+        out = "".join(part[0] for part in r.json()[0] if part and part[0])
+        return out.strip() or text
+    except Exception as e:
+        log.warning("translate failed: %s", e)
+        return text
+
+
 def classify(items: list[dict], keywords: list[str], urgent: list[str]) -> tuple[list, list]:
     """Повертає (термінові, релевантні). Пошук за словами без урахування регістру."""
     kw = re.compile(r"\b(" + "|".join(re.escape(k) for k in keywords) + r")\b", re.I) if keywords else None
@@ -38,8 +53,9 @@ def classify(items: list[dict], keywords: list[str], urgent: list[str]) -> tuple
 
 
 class NewsWatcher:
-    def __init__(self, cfg: dict, state, notifier, fetch=fetch_items):
+    def __init__(self, cfg: dict, state, notifier, fetch=fetch_items, translate=translate_uk):
         self.cfg, self.state, self.n, self.fetch = cfg, state, notifier, fetch
+        self.tr = translate if cfg.get("language", "uk") == "uk" else (lambda t: t)
 
     def _new(self, items):
         seen = set(self.state["news_seen"])
@@ -56,7 +72,7 @@ class NewsWatcher:
         items = self._new(self.fetch(self.cfg["feeds"]))
         hot, _ = classify(items, self.cfg["keywords"], self.cfg.get("urgent", []))
         for it in hot:
-            self.n.send(f"⚠️ Важлива новина: {it['title']}\n{it['link']}\n"
+            self.n.send(f"⚠️ Важлива новина: {self.tr(it['title'])}\n{it['link']}\n"
                         "Це лише інформація. Бот нічого не продає через новини.")
         self._remember(hot)
 
@@ -69,6 +85,6 @@ class NewsWatcher:
         self._remember(items)
         if not pick:
             return
-        lines = ["📰 Новини за добу (англійською, коротко):"]
-        lines += [f"• {i['title']}\n  {i['link']}" for i in pick]
+        lines = ["📰 Новини за добу:"]
+        lines += [f"• {self.tr(i['title'])}\n  {i['link']}" for i in pick]
         self.n.send("\n".join(lines))

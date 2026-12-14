@@ -5,9 +5,11 @@ import logging
 import os
 import time
 from logging.handlers import RotatingFileHandler
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from . import report
+from .compare import CachedClient, Comparison
 from .config import ROOT, Secrets, load_config, load_dotenv
 from .engine import Engine
 from .exchange import OkxExchange, PaperExchange, make_ccxt
@@ -26,8 +28,9 @@ def build():
     prefix = {"paper": "[ТЕСТ] ", "readonly": "[ЛИШЕ ПЕРЕГЛЯД] ", "live": ""}[sec.mode]
     notifier = Notifier(sec.tg_token, sec.tg_chat_id, prefix)
     slip = cfg["order"]["slippage"]
+    public = CachedClient(make_ccxt())
     if sec.mode == "paper":
-        ex = PaperExchange(make_ccxt(), sec.paper_start_usdc, cfg["quote"], slip,
+        ex = PaperExchange(public, sec.paper_start_usdc, cfg["quote"], slip,
                            wallet=state.d.get("paper_wallet"), orders=state.d.get("paper_orders"))
         # віртуальний гаманець і ордери зберігаються разом зі станом
         state["paper_wallet"], state["paper_orders"] = ex.wallet, ex.orders
@@ -37,7 +40,19 @@ def build():
         ex = OkxExchange(make_ccxt(sec.okx_key, sec.okx_secret, sec.okx_passphrase),
                          cfg["quote"], slip, readonly=(sec.mode == "readonly"))
     news = NewsWatcher(cfg["news"], state, notifier)
-    return cfg, sec, state, Engine(cfg, state, ex, notifier, sec.mode, news)
+    compare = None
+    if cfg.get("compare", {}).get("enabled", True):
+        today = datetime.now(ZoneInfo(cfg["timezone"])).date().isoformat()
+        compare = Comparison(cfg, public, ROOT / "data" / "compare", sec.paper_start_usdc, today)
+    return cfg, sec, state, Engine(cfg, state, ex, notifier, sec.mode, news), compare
+
+
+def send_report(engine, compare, now):
+    last = engine.st.d.get("last_report_time")
+    since = datetime.fromisoformat(last) if last else now - timedelta(days=1)
+    engine.n.send(report.morning(engine, compare, ROOT, since))
+    engine.st["last_report_time"] = now.isoformat()
+    engine.st.save()
 
 
 def main():
@@ -47,7 +62,8 @@ def main():
                                         encoding="utf-8")]
     logging.basicConfig(level=logging.INFO, handlers=handlers,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    cfg, sec, state, engine = build()
+    cfg, sec, state, engine, compare = build()
+    report_hour = cfg.get("report_hour", 9)
     tz = ZoneInfo(cfg["timezone"])
     now = datetime.now(tz)
     if state["last_summary"] is None:  # перший запуск
@@ -62,6 +78,11 @@ def main():
             last_tick = time.time()
             try:
                 engine.tick(now)
+                if compare:
+                    compare.tick(now)
+                if now.hour >= report_hour and state.d.get("last_report") != now.date().isoformat():
+                    state["last_report"] = now.date().isoformat()
+                    send_report(engine, compare, now)
             except Exception as e:
                 logging.exception("tick failed")
                 if time.time() - last_err > 3600:
@@ -69,6 +90,12 @@ def main():
                     engine.n.send(f"⚠️ Помилка бота: {e}. Спробую знову за 5 хвилин.")
         for text in engine.n.poll(timeout=25):
             try:
+                cmd = text.split()[0].lower().split("@")[0] if text.split() else ""
+                if cmd == "/report":
+                    if not engine.prices:
+                        engine.prices = engine.ex.prices(engine.coins)
+                    send_report(engine, compare, datetime.now(tz))
+                    continue
                 engine.handle_command(text, datetime.now(tz))
             except Exception as e:
                 logging.exception("command failed")
@@ -77,5 +104,22 @@ def main():
             time.sleep(5)
 
 
+def week():
+    """python -m bot.main week — тижневий підсумок у консоль (для звіту)."""
+    load_dotenv()
+    cfg, sec, state, engine, compare = build()
+    now = datetime.now(ZoneInfo(cfg["timezone"]))
+    engine.prices = engine.ex.prices(engine.coins)
+    print(report.week_summary(engine, now))
+    if compare:
+        compare.tick(now)
+        print()
+        print(compare.table())
+
+
 if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == "week":
+        week()
+        raise SystemExit
     main()

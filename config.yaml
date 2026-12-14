@@ -46,8 +46,12 @@ earn:
   coins: [USDC, BTC, ETH, SOL, BNB]
   min_rate: 0.01
 
+# Ранковий звіт: ринок (аналіз Claude) + робота бота + порівняння стратегій
+report_hour: 9
+compare: {enabled: true}   # 4 віртуальні стратегії паралельно, лише для порівняння
+
 news:
-  enabled: true
+  enabled: true            # лише термінові новини; решту аналізує Claude у ранковому звіті
   language: uk           # заголовки перекладаються українською (uk) або лишаються як є (en)
   digest_hour: 9         # щоденний короткий дайджест о 9:00
   max_items: 6

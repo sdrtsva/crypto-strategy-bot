@@ -13,6 +13,7 @@ log = logging.getLogger("engine")
 COOLING_HOURS = 72
 HELP = (
     "Команди:\n"
+    "/report — ранковий звіт зараз (ринок, робота бота, порівняння стратегій)\n"
     "/status — портфель зараз\n"
     "/plan — що бот зробить далі\n"
     "/export — файл з усіма операціями\n"
@@ -113,10 +114,6 @@ class Engine:
             self.st["last_daily"] = today.isoformat()
         if self.news and now.minute < 10:           # термінові новини — щогодини
             self.news.check_urgent()
-        if self.news and now.hour >= self.cfg["news"].get("digest_hour", 9) \
-                and self.st["last_digest"] != today.isoformat():
-            self.st["last_digest"] = today.isoformat()
-            self.news.digest()
         month = today.strftime("%Y-%m")
         if today.day >= self.cfg["rebalance"]["day_of_month"]:
             if self.accumulation_complete() and self.st["last_rebalance"] != month:
@@ -344,7 +341,8 @@ class Engine:
         values = {c: coins[c] * self.prices[c] for c in self.coins}
         crypto = sum(values.values())
         w = S.weights(values)
-        lines = [f"Режим: {self.mode}" + (" (ПАУЗА)" if self.st["paused"] else ""),
+        mode = {"paper": "тест (віртуальні гроші)", "readonly": "лише перегляд", "live": "справжні гроші"}
+        lines = [f"Режим: {mode.get(self.mode, self.mode)}" + (" (ПАУЗА)" if self.st["paused"] else ""),
                  f"Усього: {usd(self.total_value(bal))}  (крипта {usd(crypto)}, USDC {usd(bal.get(self.quote, 0))})"]
         for c in self.coins:
             lines.append(f"{c}: {coins[c]:.6f} ≈ {usd(values[c])} ({w[c]:.0%}, ціль {self.cfg['targets'][c]:.0%}); "

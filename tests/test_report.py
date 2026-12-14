@@ -20,7 +20,8 @@ def test_comparison_runs_four_strategies(tmp_path):
     client.p.update(BTC=30000, ETH=900, SOL=55, BNB=300)
     cmp.tick(D0 + timedelta(days=1))
     t = cmp.table()
-    assert "Усе одразу" in t and "Рівно щотижня" in t
+    assert "Усе одразу" in t and "Рівно щотижня" in t and "Тренд" in t and "Ротація" in t
+    assert len(cmp.items) == 7
     # дата старту не змінюється після перезапуску
     cmp2 = Comparison(load_config(), client, tmp_path, 4400, "2027-02-01")
     assert cmp2.started == "2026-12-15"
@@ -43,3 +44,25 @@ def test_parse_fresh():
     txt = "<!-- generated: 2026-12-15T07:20:00Z -->\nРинок спокійний."
     assert analysis.parse_fresh(txt, now) == "Ринок спокійний."
     assert analysis.parse_fresh(txt, now + timedelta(days=2)) is None
+
+
+def test_signal_strategies(tmp_path):
+    from bot.compare import SignalPortfolio
+    from bot.exchange import PaperExchange
+    from bot.state import State
+    client = FakeClient(PRICES)
+    # BTC і SOL ростуть (вище MA140), ETH і BNB падають
+    up = [100 + i for i in range(140)]
+    down = [300 - i for i in range(140)]
+    client.closes = {"BTC": [x * 400 for x in up], "SOL": [x * 0.8 for x in up],
+                     "ETH": [x * 6 for x in down], "BNB": [x * 2 for x in down]}
+    client.p.update(BTC=240 * 400 * 1.0, SOL=240 * 0.8, ETH=161 * 6, BNB=161 * 2)
+    res = {}
+    for kind in ("trend", "mom", "mix"):
+        ex = PaperExchange(client, 4400)
+        sp = SignalPortfolio(kind, ex, State(tmp_path / kind))
+        sp.tick(datetime(2026, 12, 14, 10, tzinfo=TZ))  # понеділок
+        res[kind] = {c: q * client.p[c] / sp.total_value() for c, q in ex.wallet.items() if c != "USDC"}
+    assert set(res["trend"]) == {"BTC", "SOL"} and abs(res["trend"]["BTC"] - 0.55) < 0.01
+    assert set(res["mom"]) == {"BTC", "SOL"} and abs(res["mom"]["SOL"] - 0.5) < 0.01
+    assert abs(res["mix"]["ETH"] - 0.10) < 0.01 and abs(res["mix"]["BTC"] - 0.525) < 0.01

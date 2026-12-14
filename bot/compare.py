@@ -79,6 +79,66 @@ def variants(base: dict, start_date: str) -> list[tuple[str, str, dict]]:
     return out
 
 
+BASE = {"BTC": 0.55, "ETH": 0.20, "SOL": 0.15, "BNB": 0.10}
+
+
+class SignalPortfolio:
+    """Стратегія з дослідження: щопонеділка рахує цільові частки за сигналами і перебалансовує.
+
+    kind = "trend": монета тримається, поки ціна вище середньої за 140 днів, інакше її частка в USDC.
+    kind = "mom":   2 монети з найбільшим ростом за 30 днів (ріст > 0 і ціна вище MA140), порівну.
+    kind = "mix":   50% «купив і тримай» (55/20/15/10) + 50% "mom".
+    Весь капітал ($4400) у грі, окремого резерву немає.
+    """
+
+    MA, LOOKBACK, TOP = 140, 30, 2
+
+    def __init__(self, kind, ex, state):
+        self.kind, self.ex, self.st = kind, ex, state
+        self.coins = list(BASE)
+        self.prices: dict[str, float] = {}
+
+    def total_value(self):
+        b = self.ex.balances()
+        return b.get("USDC", 0.0) + sum(b.get(c, 0.0) * self.prices.get(c, 0.0) for c in self.coins)
+
+    def crypto_share(self):
+        v = self.total_value()
+        b = self.ex.balances()
+        return sum(b.get(c, 0.0) * self.prices.get(c, 0.0) for c in self.coins) / v if v else 0.0
+
+    def targets(self) -> dict[str, float]:
+        closes = {c: self.ex.daily_closes(c, self.MA) for c in self.coins}
+        above = {c: len(x) >= self.MA and self.prices[c] > sum(x) / len(x) for c, x in closes.items()}
+        if self.kind == "trend":
+            return {c: (BASE[c] if above[c] else 0.0) for c in self.coins}
+        mom = {c: self.prices[c] / x[-self.LOOKBACK] - 1 for c, x in closes.items() if len(x) >= self.LOOKBACK}
+        pick = [c for c in sorted(mom, key=mom.get, reverse=True) if mom[c] > 0 and above[c]][: self.TOP]
+        rot = {c: (1 / self.TOP if c in pick else 0.0) for c in self.coins}
+        if self.kind == "mom":
+            return rot
+        return {c: 0.5 * BASE[c] + 0.5 * rot[c] for c in self.coins}
+
+    def tick(self, now):
+        self.prices = self.ex.prices(self.coins)
+        week = now.strftime("%G-W%V")
+        if self.st.d.get("last_week") == week or (now.weekday() != 0 and self.st.d.get("last_week")):
+            return  # перебалансування лише щопонеділка (і одразу на старті)
+        w = self.targets()
+        total = self.total_value()
+        bal = self.ex.balances()
+        diffs = {c: total * w[c] - bal.get(c, 0.0) * self.prices[c] for c in self.coins}
+        for c, d in diffs.items():
+            if d < -10:
+                self.ex.sell(c, -d / self.prices[c])
+        for c, d in diffs.items():
+            if d > 10:
+                self.ex.buy(c, min(d, self.ex.wallet.get("USDC", 0.0)))
+        self.st.d["last_week"] = week
+        self.st.d["weights"] = {c: round(x, 3) for c, x in w.items()}
+        self.st.save()
+
+
 class Comparison:
     def __init__(self, base_cfg: dict, client, data_dir, start_usdc: float, today: str):
         import json
@@ -97,6 +157,14 @@ class Comparison:
             st["paper_wallet"], st["paper_orders"] = ex.wallet, ex.orders
             eng = Engine(cfg, st, ex, SilentNotifier(), "paper")
             self.items.append((key, title, eng))
+        for key, title in (("trend", "Тренд: монета вище середньої за 140 днів"),
+                           ("mom", "Ротація: 2 найсильніші монети за 30 днів"),
+                           ("mix", "Половина тримаємо, половина ротація")):
+            st = State(data_dir / key)
+            ex = PaperExchange(client, start_usdc, "USDC", base_cfg["order"]["slippage"],
+                               wallet=st.d.get("paper_wallet"), orders=st.d.get("paper_orders"))
+            st["paper_wallet"], st["paper_orders"] = ex.wallet, ex.orders
+            self.items.append((key, title, SignalPortfolio(key, ex, st)))
         self.start_usdc = start_usdc
 
     def tick(self, now):
@@ -113,10 +181,12 @@ class Comparison:
                 if not eng.prices:
                     eng.prices = eng.ex.prices(eng.coins)
                 v = eng.total_value()
+                b = eng.ex.balances()
+                crypto = sum(b.get(c, 0.0) * eng.prices.get(c, 0.0) for c in eng.coins)
             except Exception:
                 continue
-            spent = eng.st["crypto_spent"] + eng.st["reserve_spent"]
             rows.append((v, f"• {title}: {usd(v)} ({v / self.start_usdc - 1:+.1%}), "
-                            f"вкладено в крипту {usd(spent)}"))
-        head = f"Порівняння стратегій (віртуальні $4 400 кожна, старт {self.started}):"
+                            f"зараз у крипті {crypto / v:.0%}"))
+        head = (f"Порівняння стратегій (віртуальні $4 400 кожна, старт {self.started}; "
+                "дивимось на результат через 2–3 місяці, а не щодня):")
         return "\n".join([head] + [r for _, r in sorted(rows, key=lambda x: -x[0])])

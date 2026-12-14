@@ -71,7 +71,7 @@ def main():
         engine.n.send("👋 Бот запущено в режимі " + sec.mode + ".\n" +
                       ("Це тестовий режим: віртуальні гроші, справжні ціни.\n" if sec.mode == "paper" else "") +
                       "/help — команди.")
-    last_tick, last_err = 0.0, 0.0
+    last_tick, fails, alerted = 0.0, 0, False
     while True:
         now = datetime.now(tz)
         if time.time() - last_tick >= TICK_SECONDS:
@@ -83,11 +83,19 @@ def main():
                 if now.hour >= report_hour and state.d.get("last_report") != now.date().isoformat():
                     state["last_report"] = now.date().isoformat()
                     send_report(engine, compare, now)
+                if alerted:
+                    engine.n.send("✅ Зв'язок відновився, бот знову працює.")
+                fails, alerted = 0, False
             except Exception as e:
                 logging.exception("tick failed")
-                if time.time() - last_err > 3600:
-                    last_err = time.time()
-                    engine.n.send(f"⚠️ Помилка бота: {e}. Спробую знову за 5 хвилин.")
+                fails += 1
+                # Короткі збої (сон ноутбука, Wi-Fi) не турбують: пишемо, лише якщо бот
+                # не може працювати понад годину поспіль, і лише один раз.
+                if fails >= 12 and not alerted:
+                    alerted = True
+                    engine.n.send("⚠️ Бот уже годину не може зв'язатися з біржею або інтернетом "
+                                  f"({type(e).__name__}). Ордери на біржі діють і без нього. "
+                                  "Напишу, коли зв'язок відновиться.")
         for text in engine.n.poll(timeout=25):
             try:
                 cmd = text.split()[0].lower().split("@")[0] if text.split() else ""
